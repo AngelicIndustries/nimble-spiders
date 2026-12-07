@@ -36,11 +36,11 @@
 
 dependencies {
     // Pure runtime
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.8.15:dev")
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.9.23-GTNH:dev")
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.12.12:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.8.21:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:NotEnoughItems:2.9.28-GTNH:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:GTNHLib:0.12.15:dev")
     runtimeOnlyNonPublishable(rfg.deobf("curse.maven:catalogue-vintage-1465746:8384975")) // 1.0.8-1.7.10
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.2.49:dev")
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.2.51:dev")
     runtimeOnlyNonPublishable("industries.angelic.angellib:AngelLib:1.0.4:dev")
     runtimeOnlyNonPublishable("industries.angelic.vintageresourcify:VintageResourcify:1.0.6:dev") {
         exclude group: "industries.angelic.angellib", module: "AngelLib"
@@ -48,7 +48,7 @@ dependencies {
     runtimeOnlyNonPublishable("industries.angelic.vrap:vrap:1.0.3:dev")
     runtimeOnlyNonPublishable("com.falsepattern:forgelin-mc1.7.10:2.4.3-2.4.10")
 
-    runtimeOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.4.4-1.7.10:dev") // Required by VintageResourcify
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.4.6-1.7.10:dev") // Required by VintageResourcify
 
     // Compile + runtime
 
