@@ -15,6 +15,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import industries.angelic.nimblespiders.api.NimbleSpidersApi;
 import industries.angelic.nimblespiders.common.SurfaceFrame;
 import industries.angelic.nimblespiders.common.Vec3d;
 import industries.angelic.nimblespiders.common.entity.mob.ClimberRider;
@@ -35,7 +36,8 @@ public abstract class MixinRendererLivingEntity {
     private void nimblespiders$playerLocalAngles(EntityLivingBase entity, double x, double y, double z, float yaw,
         float partialTicks, CallbackInfo ci) {
         SpiderClimber mount = ClimberRider.getMount(entity);
-        nimblespiders$restorePlayer = entity instanceof EntityPlayer && mount != null;
+        nimblespiders$restorePlayer = entity instanceof EntityPlayer && mount != null
+            && !NimbleSpidersApi.isUprightRender();
         if (!nimblespiders$restorePlayer) return;
         nimblespiders$head = entity.rotationYawHead;
         nimblespiders$prevHead = entity.prevRotationYawHead;
@@ -64,6 +66,7 @@ public abstract class MixinRendererLivingEntity {
             target = "Lnet/minecraft/client/renderer/entity/RendererLivingEntity;rotateCorpse(Lnet/minecraft/entity/EntityLivingBase;FFF)V"))
     private void nimblespiders$orient(EntityLivingBase entity, double x, double y, double z, float yaw,
         float partialTicks, CallbackInfo ci) {
+        if (NimbleSpidersApi.isUprightRender()) return;
         SpiderClimber riderMount = ClimberRider.getMount(entity);
         SpiderClimber climber = riderMount != null ? riderMount : SpiderClimber.get(entity);
         if (climber == null || !climber.isActive()) return;
