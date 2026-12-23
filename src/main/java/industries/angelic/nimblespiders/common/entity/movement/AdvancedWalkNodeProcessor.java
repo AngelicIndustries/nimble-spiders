@@ -2,9 +2,7 @@ package industries.angelic.nimblespiders.common.entity.movement;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
@@ -21,23 +19,26 @@ import industries.angelic.nimblespiders.common.Config;
 public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface {
 
     private final World world;
-    private final EntityCreature entity;
-    private final Map<String, Integer> supported = new HashMap<>();
+    final CustomPathFinder.Graph graph = new CustomPathFinder.Graph();
+    private final float bodyWidth, bodyHeight;
+    // A search can revisit one cell from every attachment face. -1 is solid, 0 is clear air.
+    private final SurfaceCells<Integer> supported = new SurfaceCells<>();
 
     public AdvancedWalkNodeProcessor(EntityCreature entity) {
-        this.entity = entity;
+        bodyWidth = entity.width;
+        bodyHeight = entity.height;
         this.world = entity.worldObj;
     }
 
     private AxisAlignedBB box(double x, double y, double z) {
-        double half = entity.width / 2.0;
-        double center = Math.ceil(entity.width) / 2.0;
+        double half = bodyWidth / 2.0;
+        double center = Math.ceil(bodyWidth) / 2.0;
         return AxisAlignedBB.getBoundingBox(
             x + center - half,
             y,
             z + center - half,
             x + center + half,
-            y + entity.height,
+            y + bodyHeight,
             z + center + half);
     }
 
@@ -52,20 +53,29 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
             Block block = world.getBlock(x, y, z);
             if (block.getMaterial() == Material.lava || block == Blocks.fire || block == Blocks.cactus) return false;
         }
-        return world.func_147461_a(box)
+        List<AxisAlignedBB> collisions = world.func_147461_a(box);
+        if (collisions.isEmpty()) return true;
+        // Thin floor coverings (including lily pads) share a cell with the feet.
+        // Check the raised body too, so the extra height cannot clip a low ceiling.
+        double floor = box.minY;
+        for (AxisAlignedBB hit : collisions) {
+            if (hit.maxY > box.minY + .0625 || hit.minY < Math.floor(box.minY)) return false;
+            floor = Math.max(floor, hit.maxY);
+        }
+        return world.func_147461_a(box.getOffsetBoundingBox(0, floor - box.minY, 0))
             .isEmpty();
     }
 
     private int support(int x, int y, int z) {
-        String key = x + ":" + y + ":" + z;
+        long key = CustomPathFinder.key(x, y, z);
         Integer cached = supported.get(key);
-        if (cached != null) return cached;
+        if (cached != null) return Math.max(0, cached);
         AxisAlignedBB body = box(x, y, z);
-        int result = !clear(body) ? 0
+        int result = !clear(body) ? -1
             : world.getBlock(x, y, z)
                 .getMaterial() == Material.water ? 63 : supportFaces(body, x, y, z);
         supported.put(key, result);
-        return result;
+        return Math.max(0, result);
     }
 
     public boolean isSupportedCell(int x, int y, int z) {
@@ -77,7 +87,8 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     }
 
     public boolean isClearCell(int x, int y, int z) {
-        return clear(box(x, y, z));
+        Integer cached = supported.get(CustomPathFinder.key(x, y, z));
+        return cached == null ? clear(box(x, y, z)) : cached >= 0;
     }
 
     private boolean collides(double x1, double y1, double z1, double x2, double y2, double z2) {
@@ -89,7 +100,7 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     }
 
     private AxisAlignedBB faceBox(AxisAlignedBB body, double x, double y, double z, int face) {
-        double width = Math.ceil(entity.width), height = Math.ceil(entity.height);
+        double width = Math.ceil(bodyWidth), height = Math.ceil(bodyHeight);
         // Bit order follows ForgeDirection: down, up, north, south, west, east.
         // Tangential bounds use the real body, excluding corner-only block contacts.
         switch (face) {
@@ -169,6 +180,10 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     public boolean canMove(int x, int y, int z, int nx, int ny, int nz) {
         int from = support(x, y, z), to = support(nx, ny, nz);
         if (to == 0 || from == 0 && ny > y) return false;
+        // A floating spider can step onto a lily pad, but cannot surface through it.
+        // Still allow escape from underneath one.
+        if (world.getBlock(nx, ny, nz)
+            .getMaterial() == Material.water && world.getBlock(nx, ny + 1, nz) == Blocks.waterlily) return false;
         // Walking cannot transfer directly between facing walls across an air gap, or from a
         // floor to a disconnected ceiling. Reach a connecting face (or plan a drop) instead.
         if (from != 0 && !connectedFaces(from, to)) return false;
@@ -196,7 +211,8 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     }
 
     private boolean sweepClear(int x, int y, int z, int nx, int ny, int nz) {
-        for (int i = 1; i <= 4; i++) {
+        if (!isClearCell(nx, ny, nz)) return false;
+        for (int i = 1; i < 4; i++) {
             double t = i / 4.0;
             if (!clear(box(x + (nx - x) * t, y + (ny - y) * t, z + (nz - z) * t))) return false;
         }
@@ -205,21 +221,25 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
 
     public boolean canDropTo(double x, double y, double z, double landingY) {
         if (y <= landingY || y - landingY > Config.maxDropHeight) return false;
-        double half = entity.width / 2.0;
-        return clear(AxisAlignedBB.getBoundingBox(x - half, landingY, z - half, x + half, y + entity.height, z + half));
+        double half = bodyWidth / 2.0;
+        // Reconstructing the top from feet + float height can put it a few ulps inside
+        // the ceiling we are leaving. Keep the floor and shaft collision checks intact.
+        return clear(
+            AxisAlignedBB.getBoundingBox(x - half, landingY, z - half, x + half, y + bodyHeight - 1e-7, z + half));
     }
 
     @Override
     public int getDropY(int x, int y, int z) {
         int faces = support(x, y, z);
         if (faces == 0 || (faces & 1) != 0) return y;
-        double center = Math.ceil(entity.width) / 2.0;
-        double departureY = y + ((faces & 2) != 0 ? Math.ceil(entity.height) - entity.height : 0);
+        double center = Math.ceil(bodyWidth) / 2.0;
+        double departureY = y + ((faces & 2) != 0 ? Math.ceil(bodyHeight) - bodyHeight : 0);
         // A fall is a directed edge to the first supported floor below this wall/ceiling.
         // It can be followed by another climb, even when the target is above the landing.
         for (int landingY = y - 1; landingY >= Math.max(0, y - Config.maxDropHeight); landingY--) {
+            int below = support(x, landingY, z);
             if (!isClearCell(x, landingY, z)) return y;
-            if ((support(x, landingY, z) & 1) != 0) {
+            if ((below & 1) != 0) {
                 return canDropTo(x + center, departureY, z + center, landingY)
                     && canLandAt(x + center, landingY, z + center) ? landingY : y;
             }
@@ -228,12 +248,12 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     }
 
     public boolean canLandAt(double x, double y, double z) {
-        double half = entity.width / 2.0;
+        double half = bodyWidth / 2.0;
         return collides(x - half, y - 0.15, z - half, x + half, y + 0.001, z + half);
     }
 
     public boolean canReachAfterLanding(double x, double y, double z, Entity target) {
-        double halfCell = Math.ceil(entity.width) / 2;
+        double halfCell = Math.ceil(bodyWidth) / 2;
         int sx = MathHelper.floor_double(x - halfCell + 0.5), sy = MathHelper.floor_double(y),
             sz = MathHelper.floor_double(z - halfCell + 0.5);
         int tx = MathHelper.floor_double(target.posX - halfCell + 0.5),
@@ -252,10 +272,10 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
             .func_147461_a(
                 AxisAlignedBB.getBoundingBox(
                     body.minX,
-                    y + Math.ceil(entity.height) - 0.05,
+                    y + Math.ceil(bodyHeight) - 0.05,
                     body.minZ,
                     body.maxX,
-                    y + Math.ceil(entity.height) + 0.05,
+                    y + Math.ceil(bodyHeight) + 0.05,
                     body.maxZ))
             .isEmpty();
     }

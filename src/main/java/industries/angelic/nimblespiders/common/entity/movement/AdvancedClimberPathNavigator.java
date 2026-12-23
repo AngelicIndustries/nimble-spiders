@@ -24,58 +24,57 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
     private PathEntity path;
     private double speed;
     private int stuckTicks;
-    private double lastX, lastY, lastZ;
+    private long watchedCell, difficultCell;
+    private double bestDistance;
+    private int retryUntil;
+    private SurfaceRoutes.Search pending;
     private boolean traceSearch;
+    private boolean failed;
+    private double requestedSpeed;
+    private int pendingX, pendingY, pendingZ;
 
     public AdvancedClimberPathNavigator(EntityCreature entity, World world) {
         super(entity, world);
         climber = entity;
     }
 
-    @Override
-    public PathEntity getPathToXYZ(double x, double y, double z) {
-        if (climber.ridingEntity != null) return null;
-        AdvancedWalkNodeProcessor processor = new AdvancedWalkNodeProcessor(climber);
-        int startX = MathHelper.floor_double(climber.posX - Math.ceil(climber.width) / 2 + 0.5);
-        int startY = MathHelper.floor_double(climber.boundingBox.minY + 0.001);
-        int startZ = MathHelper.floor_double(climber.posZ - Math.ceil(climber.width) / 2 + 0.5);
-        // Rounding a wall climber upwards can put the start in unsupported air. Only round up
-        // for collision shapes such as bottom slabs when the lower cell itself is unusable.
-        if (!processor.isClearCell(startX, startY, startZ) && processor.isSupportedCell(startX, startY + 1, startZ))
-            startY++;
-        CustomPathFinder finder = new CustomPathFinder();
-        List<CustomPathFinder.Node> nodes = finder.find(
-            processor,
-            startX,
-            startY,
-            startZ,
-            MathHelper.floor_double(x - Math.ceil(climber.width) / 2 + 0.5),
-            MathHelper.floor_double(y),
-            MathHelper.floor_double(z - Math.ceil(climber.width) / 2 + 0.5),
-            Math.min(64, (int) getPathSearchRange()),
-            Config.pathSearchBudget,
-            SpiderClimber.get(climber)
-                .getWalkingSide()
-                .getLeft()
-                .ordinal());
-        if (traceSearch) SpiderClimber.get(climber).debug.event(
-            "SEARCH requested=" + SpiderDebug.vector(x, y, z)
-                + " startCell="
-                + startX
-                + ","
-                + startY
-                + ","
-                + startZ
-                + " outcome="
-                + finder.searchResult
-                + " examined="
-                + finder.examinedNodes
-                + " budget="
-                + Config.pathSearchBudget
-                + " range="
-                + getPathSearchRange()
-                + " nodes="
-                + nodes.size());
+    private int cell(double coordinate) {
+        return MathHelper.floor_double(coordinate - Math.ceil(climber.width) / 2 + .5);
+    }
+
+    private SurfaceRoutes.Search start(int x, int y, int z, boolean share) {
+        int sx = cell(climber.posX);
+        int sy = MathHelper.floor_double(climber.boundingBox.minY + 0.001);
+        int sz = cell(climber.posZ);
+        int range = Math.min(64, (int) getPathSearchRange());
+        int face = SpiderClimber.get(climber)
+            .getWalkingSide()
+            .getLeft()
+            .ordinal();
+        if (share && climber.ticksExisted < retryUntil) {
+            // A personal detour must never poison a shared search or its terrain.
+            SurfaceRoutes.Search retry = new SurfaceRoutes.Search(
+                new AdvancedWalkNodeProcessor(climber),
+                sx,
+                sy,
+                sz,
+                x,
+                y,
+                z,
+                range,
+                face);
+            retry.finder()
+                .preferDetour(difficultCell);
+            return retry;
+        }
+        if (share) return SurfaceRoutes.request(climber, sx, sy, sz, x, y, z, range, face);
+        return new SurfaceRoutes.Search(new AdvancedWalkNodeProcessor(climber), sx, sy, sz, x, y, z, range, face);
+    }
+
+    private PathEntity result(CustomPathFinder finder, boolean trace) {
+        List<CustomPathFinder.Node> nodes = finder.path();
+        if (trace) SpiderClimber.get(climber).debug.event(
+            "SEARCH outcome=" + finder.searchResult + " examined=" + finder.examinedNodes + " nodes=" + nodes.size());
         if (nodes.isEmpty()) return null;
         PathPoint[] points = new PathPoint[nodes.size()];
         for (int i = 0; i < points.length; i++) {
@@ -86,91 +85,108 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         return new PathEntity(points);
     }
 
+    // Vanilla path queries return a concrete route and must not disturb movement in progress.
     @Override
-    public PathEntity getPathToEntityLiving(Entity entity) {
-        traceSearch = SpiderClimber.get(climber).debug.beginSearch();
-        try {
-            PathEntity selected = findEntityPath(entity);
-            if (traceSearch) SpiderClimber.get(climber).debug.event("SELECTED_PATH " + SpiderDebug.path(selected));
-            return selected;
-        } finally {
-            traceSearch = false;
-        }
+    public PathEntity getPathToXYZ(double x, double y, double z) {
+        if (climber.ridingEntity != null) return null;
+        CustomPathFinder finder = start(cell(x), MathHelper.floor_double(y), cell(z), false).finder();
+        finder.advance(Config.pathSearchBudget);
+        return result(finder, false);
     }
 
-    private PathEntity findEntityPath(Entity entity) {
-        PathEntity direct = getPathToXYZ(entity.posX, entity.boundingBox.minY, entity.posZ);
-        if (traceSearch) SpiderClimber.get(climber).debug.event("DIRECT_PATH " + SpiderDebug.path(direct));
-        int x = MathHelper.floor_double(entity.posX - Math.ceil(climber.width) / 2 + 0.5);
-        int z = MathHelper.floor_double(entity.posZ - Math.ceil(climber.width) / 2 + 0.5);
-        int y = MathHelper.floor_double(entity.boundingBox.minY);
-        if (endsAt(direct, x, y, z)
-            || climber.getDistanceSq(entity.posX, entity.boundingBox.minY, entity.posZ) <= 4 + entity.width
-                && climber.getEntitySenses()
-                    .canSee(entity))
-            return direct;
+    @Override
+    public PathEntity getPathToEntityLiving(Entity target) {
+        // A* already connects each reachable wall or ceiling to its safe landing through
+        // getDropY. The rest of the route from that landing is part of the same search.
+        return getPathToXYZ(target.posX, target.boundingBox.minY, target.posZ);
+    }
 
-        // A roof need not be directly above the target: land on a reachable part of their
-        // platform, then walk the remaining distance. Search nearby landing cells first.
-        AdvancedWalkNodeProcessor processor = new AdvancedWalkNodeProcessor(climber);
-        double halfCell = Math.ceil(climber.width) / 2;
-        for (int radius = 0; radius <= 3; radius++)
-            for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) {
-                if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) continue;
-                double landingX = x + dx + halfCell, landingZ = z + dz + halfCell;
-                double distanceX = landingX - entity.posX, distanceZ = landingZ - entity.posZ;
-                if (distanceX * distanceX + distanceZ * distanceZ >= 16
-                    || !processor.canLandAt(landingX, entity.boundingBox.minY, landingZ)) continue;
-                boolean landingChecked = false, landingReachable = false;
-                for (int ceilingY = MathHelper.ceiling_double_int(entity.boundingBox.maxY); ceilingY
-                    <= y + Config.maxDropHeight; ceilingY++) {
-                    if (!processor.hasCeiling(x + dx, ceilingY, z + dz)) continue;
-                    boolean clearDrop = processor.canDropTo(landingX, ceilingY, landingZ, entity.boundingBox.minY);
-                    if (traceSearch) SpiderClimber.get(climber).debug.event(
-                        "OVERHEAD_CANDIDATE cell=" + (x + dx)
-                            + ","
-                            + ceilingY
-                            + ","
-                            + (z + dz)
-                            + " clearDrop="
-                            + clearDrop);
-                    if (!clearDrop) continue;
-                    if (!landingChecked) {
-                        landingReachable = processor
-                            .canReachAfterLanding(landingX, entity.boundingBox.minY, landingZ, entity);
-                        landingChecked = true;
-                    }
-                    if (!landingReachable) continue;
-                    PathEntity overhead = getPathToXYZ(landingX, ceilingY, landingZ);
-                    if (endsAt(overhead, x + dx, ceilingY, z + dz)) {
-                        if (traceSearch) SpiderClimber.get(climber).debug.event(
-                            "ROUTE overhead landing="
-                                + SpiderDebug.vector(landingX, entity.boundingBox.minY, landingZ));
-                        return overhead;
-                    }
+    @Override
+    public boolean tryMoveToEntityLiving(Entity target, double speed) {
+        return tryMoveToXYZ(target.posX, target.boundingBox.minY, target.posZ, speed);
+    }
+
+    @Override
+    public boolean tryMoveToXYZ(double x, double y, double z, double speed) {
+        if (climber.ridingEntity != null) return false;
+        int tx = cell(x), ty = MathHelper.floor_double(y), tz = cell(z);
+        requestedSpeed = speed;
+        boolean same = pendingX == tx && pendingY == ty && pendingZ == tz;
+        // Some goals poll tryMoveToXYZ to decide when to abandon an unreachable
+        // item. Deliver a finished miss once to that request, never to a new goal.
+        if (failed) {
+            failed = false;
+            if (same) return false;
+        }
+        if (pending != null && same) return true;
+        if (following()) {
+            PathPoint end = path.getFinalPathPoint();
+            if (close(path.getPathPointFromIndex(path.getCurrentPathIndex())) && end.xCoord == tx
+                && end.yCoord == ty
+                && end.zCoord == tz) {
+                cancelPlan();
+                this.speed = speed;
+                return true;
+            }
+        }
+        pendingX = tx;
+        pendingY = ty;
+        pendingZ = tz;
+        cancelPlan();
+        pending = start(tx, ty, tz, true);
+        traceSearch = SpiderClimber.get(climber).debug.beginSearch();
+        if (traceSearch) SpiderClimber.get(climber).debug.event("REQUEST " + SpiderDebug.vector(x, y, z));
+        return true;
+    }
+
+    private boolean close(PathPoint point) {
+        double half = Math.ceil(climber.width) / 2;
+        return climber.getDistanceSq(point.xCoord + half, point.yCoord, point.zCoord + half) < 4;
+    }
+
+    private void cancelPlan() {
+        if (pending != null) pending.release();
+        pending = null;
+    }
+
+    private void plan() {
+        if (pending == null || !pending.advance()) return;
+        PathEntity next = result(pending.finder(), traceSearch);
+        cancelPlan();
+        if (traceSearch) SpiderClimber.get(climber).debug.event("SELECTED_PATH " + SpiderDebug.path(next));
+        // The old route may have carried us through the first few cells while replanning.
+        if (next != null) {
+            for (int i = next.getCurrentPathLength() - 2; i > 0; i--) {
+                PathPoint point = next.getPathPointFromIndex(i);
+                if (point.xCoord == cell(climber.posX) && point.zCoord == cell(climber.posZ)
+                    && Math.abs(point.yCoord - climber.boundingBox.minY) < 1) {
+                    next.setCurrentPathIndex(i + 1);
+                    break;
                 }
             }
-        if (traceSearch) SpiderClimber.get(climber).debug.event("ROUTE partial_direct_no_reachable_overhead");
-        return direct;
-    }
-
-    private static boolean endsAt(PathEntity path, int x, int y, int z) {
-        if (path == null) return false;
-        PathPoint end = path.getFinalPathPoint();
-        return end.xCoord == x && end.yCoord == y && end.zCoord == z;
+        }
+        // A leap or knockback can put even the start out of reach while planning.
+        // Rebase on the new position instead of walking back to a stale first node.
+        if (next != null && next.getCurrentPathIndex() == 0 && !close(next.getPathPointFromIndex(0))) {
+            path = null;
+            pending = start(pendingX, pendingY, pendingZ, true);
+            return;
+        }
+        failed = !setPath(next, requestedSpeed);
     }
 
     @Override
     public boolean setPath(PathEntity next, double speed) {
+        cancelPlan();
+        failed = false;
         if (next == null) {
             clearPathEntity();
             return false;
         }
-        if (path == null || !sameSurfacePath(next, path)) {
+        if (!following() || !sameSurfacePath(next, path)) {
             path = next;
             // The first node describes our current cell, not a waypoint to walk back to.
             if (path.getCurrentPathIndex() == 0 && path.getCurrentPathLength() > 1) path.incrementPathIndex();
-            stuckTicks = 0;
         }
         this.speed = speed;
         return !noPath();
@@ -189,6 +205,7 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
 
     @Override
     public void setSpeed(double speed) {
+        requestedSpeed = speed;
         this.speed = speed;
     }
 
@@ -199,35 +216,52 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
 
     @Override
     public boolean noPath() {
-        return path == null || path.isFinished();
+        return pending == null && !following();
+    }
+
+    private boolean following() {
+        return path != null && !path.isFinished();
     }
 
     @Override
     public void clearPathEntity() {
+        stuckTicks = 0;
+        cancelPlan();
+        failed = false;
         path = null;
     }
 
     @Override
     public void onUpdateNavigation() {
-        if (!SpiderClimber.get(climber)
-            .isActive() || SpiderClimber.get(climber)
+        if (climber.ridingEntity != null || !SpiderClimber.get(climber)
+            .isActive()
+            || SpiderClimber.get(climber)
                 .isPlayerControlled()) {
             clearPathEntity();
             return;
         }
-        if (noPath()) return;
-        if (++stuckTicks >= 80) {
-            if (climber.getDistanceSq(lastX, lastY, lastZ) < 0.04) {
-                SpiderClimber.get(climber).debug.event("NAV_STUCK clearing path after 80 ticks");
-                clearPathEntity();
-                return;
-            }
-            lastX = climber.posX;
-            lastY = climber.posY;
-            lastZ = climber.posZ;
-            stuckTicks = 0;
-        }
+        plan();
+        if (!following()) return;
         PathPoint point = path.getPathPointFromIndex(path.getCurrentPathIndex());
+        // Measure progress toward the same waypoint across repeated path requests.
+        // A body circling a ledge can move a long way without ever getting closer.
+        long cell = CustomPathFinder.key(point.xCoord, point.yCoord, point.zCoord);
+        double half = Math.ceil(climber.width) / 2;
+        double y = waypointY(point);
+        double distance = climber.getDistance(point.xCoord + half, y, point.zCoord + half);
+        if (cell != watchedCell || distance < bestDistance - .12 || stuckTicks == 0) {
+            watchedCell = cell;
+            bestDistance = distance;
+            stuckTicks = 1;
+        } else if (++stuckTicks > 32 && pending == null) {
+            PathPoint end = path.getFinalPathPoint();
+            difficultCell = cell;
+            retryUntil = climber.ticksExisted + 100;
+            stuckTicks = 0;
+            path = null;
+            tryMoveToXYZ(end.xCoord + half, end.yCoord, end.zCoord + half, speed);
+            return;
+        }
         if (point instanceof DropPoint) {
             AdvancedWalkNodeProcessor processor = new AdvancedWalkNodeProcessor(climber);
             if (processor.canDropTo(climber.posX, climber.posY, climber.posZ, point.yCoord)
@@ -250,7 +284,6 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         ForgeDirection side = waypointSide(point);
         double x = point.xCoord + Math.ceil(climber.width) / 2
             + side.offsetX * (Math.ceil(climber.width) - climber.width) / 2;
-        double y = waypointY(point);
         double z = point.zCoord + Math.ceil(climber.width) / 2
             + side.offsetZ * (Math.ceil(climber.width) - climber.width) / 2;
         double dx = Math.abs(x - climber.posX), dy = Math.abs(y - climber.posY), dz = Math.abs(z - climber.posZ);
@@ -258,10 +291,22 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         // place over the spot. For a waypoint in water, being above or below it is enough.
         boolean inWater = climber.worldObj.getBlock(point.xCoord, point.yCoord, point.zCoord)
             .getMaterial() == Material.water;
+        if (inWater && y < climber.posY) y = climber.posY;
+        // At a bank or the lip of an overhang, a vertical target cannot
+        // be reached by turning on the horizontal plane.
+        if (y > climber.posY + .25 && dx < 1 && dz < 1) {
+            if (climber.isInWater()) climber.motionY = Math.max(.12, climber.motionY);
+            else if (climber.onGround && side.offsetY == 0
+                && dx < .35
+                && dz < .35
+                && SpiderClimber.get(climber).orientationNormal.y > .9)
+                climber.getJumpHelper()
+                    .setJumping();
+        }
         if (dx < (side.offsetX != 0 ? 0.6 : 0.35) && (inWater || dy < (side.offsetY != 0 ? 0.6 : 0.35))
             && dz < (side.offsetZ != 0 ? 0.6 : 0.35)) {
             path.incrementPathIndex();
-            if (noPath()) return;
+            if (!following()) return;
             onNextWaypoint();
         } else climber.getMoveHelper()
             .setMoveTo(x, y, z, speed);
@@ -280,8 +325,19 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
                 speed);
     }
 
+    /** A route through a corner chooses one of the competing nearby surfaces. */
+    public ForgeDirection routeSide() {
+        if (!following()) return ForgeDirection.UNKNOWN;
+        PathPoint point = path.getPathPointFromIndex(path.getCurrentPathIndex());
+        if (!(point instanceof SurfacePoint) || point instanceof DropPoint) return ForgeDirection.UNKNOWN;
+        ForgeDirection side = waypointSide(point);
+        if (Math.abs(point.yCoord - climber.posY) > 1) return ForgeDirection.UNKNOWN;
+        if (side == ForgeDirection.DOWN && point.yCoord > climber.posY + .55) return ForgeDirection.UNKNOWN;
+        return side;
+    }
+
     public ForgeDirection getClimbEntrySide() {
-        if (noPath()) return ForgeDirection.UNKNOWN;
+        if (!following()) return ForgeDirection.UNKNOWN;
         PathPoint point = path.getPathPointFromIndex(path.getCurrentPathIndex());
         if (point instanceof DropPoint || point.yCoord <= climber.posY + 0.25) return ForgeDirection.UNKNOWN;
         ForgeDirection side = waypointSide(point);
@@ -326,6 +382,10 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
     }
 
     private double waypointY(PathPoint point) {
+        // A floor node under a low roof is still on the floor. Aiming at the
+        // underside instead makes the projected target orbit the climber.
+        if (point instanceof SurfacePoint && ((SurfacePoint) point).face == ForgeDirection.DOWN.ordinal())
+            return point.yCoord;
         double size = Math.ceil(climber.width), top = point.yCoord + Math.ceil(climber.height);
         AxisAlignedBB ceiling = AxisAlignedBB.getBoundingBox(
             point.xCoord + 0.05,

@@ -7,6 +7,7 @@ import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.SidedProxy;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import industries.angelic.nimblespiders.Tags;
+import industries.angelic.nimblespiders.common.entity.movement.SurfaceRoutes;
 import industries.angelic.nimblespiders.common.network.ClimberNetwork;
 
 @Mod(
@@ -38,6 +39,9 @@ public class SpiderMod {
         FMLCommonHandler.instance()
             .bus()
             .register(new Config());
+        FMLCommonHandler.instance()
+            .bus()
+            .register(new SurfaceRoutes.Ticks());
         ClimberNetwork.init();
         proxy.preInit();
     }

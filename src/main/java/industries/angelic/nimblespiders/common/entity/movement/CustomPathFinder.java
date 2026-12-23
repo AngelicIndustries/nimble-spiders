@@ -2,9 +2,7 @@ package industries.angelic.nimblespiders.common.entity.movement;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.PriorityQueue;
 
 /** Bounded A* over (cell, attachment face), including walls, ceilings and outside corners. */
@@ -27,6 +25,26 @@ public final class CustomPathFinder {
 
         default int getDropY(int x, int y, int z) {
             return y;
+        }
+    }
+
+    // Searches sharing a collision surface can have different goals, ranges and start faces.
+    // Only the directed edges out of each (cell, face) are independent of all three.
+    static final class Graph {
+
+        private final SurfaceCells<Exits[]> cells = new SurfaceCells<>();
+        private int searches;
+    }
+
+    private static final class Exits {
+
+        final int dropY;
+        // For each neighboring cell, a bit per reachable attachment face. -1 means untested.
+        final byte[] faces = new byte[27];
+
+        Exits(int dropY) {
+            this.dropY = dropY;
+            java.util.Arrays.fill(faces, (byte) -1);
         }
     }
 
@@ -54,7 +72,7 @@ public final class CustomPathFinder {
         }
     }
 
-    private static long key(int x, int y, int z) {
+    static long key(int x, int y, int z) {
         return ((long) x & 0x3ffffff) << 38 | ((long) z & 0x3ffffff) << 12 | (y & 0xfff);
     }
 
@@ -69,13 +87,71 @@ public final class CustomPathFinder {
 
     public List<Node> find(Surface surface, int sx, int sy, int sz, int tx, int ty, int tz, int range, int budget,
         int startFace) {
+        begin(surface, sx, sy, sz, tx, ty, tz, range, budget, startFace);
+        advance(budget);
+        return path();
+    }
+
+    private final PriorityQueue<Node> open = new PriorityQueue<>();
+    private final SurfaceCells<Node[]> visited = new SurfaceCells<>();
+    private Node closest;
+    private boolean keepTree;
+    private List<Node> reachable;
+
+    // Only an empty frontier proves we have explored every reachable attachment
+    // in range. A successful A* or a budget cutoff cannot answer other goals.
+    void shareTree() {
+        keepTree = true;
+    }
+
+    boolean useTree(CustomPathFinder origin) {
+        if (origin.reachable == null) return false;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (Node node : origin.reachable) {
+            double d = distance(node.x, node.y, node.z, tx, ty, tz);
+            if (d < nearest || d == nearest && node.cost < closest.cost) {
+                nearest = d;
+                closest = node;
+            }
+        }
+        searchResult = nearest == 0 ? "reached" : "no_more_nodes";
+        finish();
+        return true;
+    }
+
+    private Surface surface;
+    private Graph graph;
+    private long difficult;
+    private boolean detour;
+
+    void preferDetour(long cell) {
+        difficult = cell;
+        detour = true;
+    }
+
+    private int sx, sy, sz, tx, ty, tz, range, budget;
+
+    void begin(Surface surface, int sx, int sy, int sz, int tx, int ty, int tz, int range, int budget, int startFace) {
+        this.surface = surface;
+        keepTree = false;
+        reachable = null;
+        detour = false;
+        this.sx = sx;
+        this.sy = sy;
+        this.sz = sz;
+        this.tx = tx;
+        this.ty = ty;
+        this.tz = tz;
+        this.range = range;
+        this.budget = budget;
         examinedNodes = 0;
-        PriorityQueue<Node> open = new PriorityQueue<>();
-        Map<Long, Node[]> visited = new HashMap<>();
+        searchResult = null;
+        open.clear();
+        visited.clear();
         int faces = surface.getSupportFaces(sx, sy, sz);
         if (startFace >= 0 && (faces & 1 << startFace) != 0) faces = 1 << startFace;
         if (faces == 0) faces = 1; // An airborne start may still descend onto a supported cell.
-        Node closest = null;
+        closest = null;
         Node[] starts = new Node[6];
         for (int face = 0; face < 6; face++) if ((faces & 1 << face) != 0) {
             Node start = new Node(sx, sy, sz, face, 0, distance(sx, sy, sz, tx, ty, tz), null, false);
@@ -84,17 +160,54 @@ public final class CustomPathFinder {
             if (closest == null) closest = start;
         }
         visited.put(key(sx, sy, sz), starts);
-        while (!open.isEmpty() && budget-- > 0) {
+    }
+
+    void share(Graph graph) {
+        this.graph = graph;
+        graph.searches++;
+    }
+
+    private Exits exits(Node node) {
+        if (graph == null || graph.searches < 2) return null;
+        long id = key(node.x, node.y, node.z);
+        Exits[] sides = graph.cells.get(id);
+        if (sides == null) graph.cells.put(id, sides = new Exits[6]);
+        if (sides[node.face] == null) sides[node.face] = new Exits(surface.getDropY(node.x, node.y, node.z));
+        return sides[node.face];
+    }
+
+    private Node[] arrivals(long key) {
+        Node[] sides = visited.get(key);
+        if (sides == null) visited.put(key, sides = new Node[6]);
+        return sides;
+    }
+
+    private int reachableFaces(Node node, Exits exits, int offset, int x, int y, int z) {
+        if (exits.faces[offset] >= 0) return exits.faces[offset];
+        int faces = surface.getSupportFaces(x, y, z);
+        for (int mask = faces; mask != 0; mask &= mask - 1) {
+            int face = Integer.numberOfTrailingZeros(mask);
+            if (!surface.canMove(node.x, node.y, node.z, node.face, x, y, z, face)) faces &= ~(1 << face);
+        }
+        exits.faces[offset] = (byte) faces;
+        return faces;
+    }
+
+    /** Retain the frontier, costs and terrain between ticks. Only a finished search publishes a path. */
+    boolean advance(int count) {
+        while (!open.isEmpty() && examinedNodes < budget) {
+            if (count-- <= 0) return false;
             examinedNodes++;
             Node node = open.poll();
             if (visited.get(key(node.x, node.y, node.z))[node.face] != node) continue;
             if (node.estimate < closest.estimate) closest = node;
             if (node.estimate == 0) break;
-            int dropY = surface.getDropY(node.x, node.y, node.z);
+            Exits exits = exits(node);
+            int dropY = exits == null ? surface.getDropY(node.x, node.y, node.z) : exits.dropY;
             if (dropY < node.y && Math.abs(dropY - sy) <= range) {
                 long dropKey = key(node.x, dropY, node.z);
-                double cost = node.cost + node.y - dropY;
-                Node[] arrivals = visited.computeIfAbsent(dropKey, ignored -> new Node[6]);
+                double cost = node.cost + node.y - dropY + (detour && dropKey == difficult ? 12 : 0);
+                Node[] arrivals = arrivals(dropKey);
                 Node old = arrivals[0];
                 if (old == null || cost < old.cost) {
                     Node next = new Node(
@@ -116,21 +229,45 @@ public final class CustomPathFinder {
                 if (Math.abs(x - sx) > range || Math.abs(y - sy) > range || Math.abs(z - sz) > range) continue;
                 double cost = node.cost + Math.sqrt(dx * dx + dy * dy + dz * dz);
                 long key = key(x, y, z);
-                int nextFaces = surface.getSupportFaces(x, y, z);
+                if (detour && key == difficult) cost += 12;
+                int nextFaces = exits == null ? surface.getSupportFaces(x, y, z)
+                    : reachableFaces(node, exits, 13 + 9 * dx + 3 * dy + dz, x, y, z);
                 if (nextFaces == 0) continue;
-                Node[] arrivals = visited.computeIfAbsent(key, ignored -> new Node[6]);
+                Node[] arrivals = arrivals(key);
                 for (int face = 0; face < 6; face++) {
                     if ((nextFaces & 1 << face) == 0) continue;
                     Node old = arrivals[face];
                     if (old != null && old.cost <= cost) continue;
-                    if (!surface.canMove(node.x, node.y, node.z, node.face, x, y, z, face)) continue;
+                    if (exits == null && !surface.canMove(node.x, node.y, node.z, node.face, x, y, z, face)) continue;
                     Node next = new Node(x, y, z, face, cost, distance(x, y, z, tx, ty, tz), node, false);
                     arrivals[face] = next;
                     open.add(next);
                 }
             }
         }
-        searchResult = closest.estimate == 0 ? "reached" : budget < 0 ? "budget_exhausted" : "no_more_nodes";
+        searchResult = closest.estimate == 0 ? "reached" : open.isEmpty() ? "no_more_nodes" : "budget_exhausted";
+        if (keepTree && open.isEmpty() && closest.estimate != 0) {
+            reachable = new ArrayList<>();
+            visited.forEach(sides -> {
+                Node best = null;
+                for (Node node : sides) {
+                    if (node != null && (best == null || node.cost < best.cost)) best = node;
+                }
+                if (best != null) reachable.add(best);
+            });
+        }
+        finish();
+        return true;
+    }
+
+    private void finish() {
+        surface = null;
+        graph = null;
+        open.clear();
+        visited.clear();
+    }
+
+    List<Node> path() {
         if (closest.previous == null) return Collections.emptyList();
         List<Node> result = new ArrayList<>();
         for (Node node = closest; node != null; node = node.previous) result.add(node);

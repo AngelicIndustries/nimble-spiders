@@ -268,7 +268,7 @@ public final class SpiderClimber {
     }
 
     public Pair<ForgeDirection, Vec3d> getWalkingSide() {
-        ForgeDirection avoidPathingFacing = null;
+        ForgeDirection preferred = routeSide();
 
         AxisAlignedBB entityBox = entity.boundingBox;
 
@@ -280,9 +280,6 @@ public final class SpiderClimber {
         float stickingDistance = entity.moveForward != 0 ? 1.5f : 0.1f;
 
         for (ForgeDirection facing : ForgeDirection.VALID_DIRECTIONS) {
-            if (avoidPathingFacing == facing) {
-                continue;
-            }
 
             List<AxisAlignedBB> collisionBoxes = entity.worldObj.getCollidingBoundingBoxes(
                 entity,
@@ -316,6 +313,9 @@ public final class SpiderClimber {
                         break;
                 }
             }
+
+            if (facing == preferred && closestDst < Math.max(.1, Math.ceil(entity.height) - entity.height + .01))
+                return Pair.of(facing, new Vec3d(facing.offsetX, facing.offsetY, facing.offsetZ));
 
             if (closestDst < closestFacingDst) {
                 closestFacingDst = closestDst;
@@ -487,7 +487,17 @@ public final class SpiderClimber {
         }
     }
 
+    private ForgeDirection routeSide() {
+        if (isPlayerControlled() || !(entity.getNavigator() instanceof AdvancedClimberPathNavigator))
+            return ForgeDirection.UNKNOWN;
+        return ((AdvancedClimberPathNavigator) entity.getNavigator()).routeSide();
+    }
+
     private Vec3d climbEntryNormal(Vec3d normal) {
+        // A floor route beside a wall must stay on the floor. Otherwise the
+        // smoothed wall normal pulls the body up as it tries to pass a corner.
+        if (routeSide() == ForgeDirection.DOWN && normal.y > .15 && entity.isCollidedVertically && entity.motionY <= 0)
+            return new Vec3d(0, 1, 0);
         if (normal.y < 0.7 || !(entity.getNavigator() instanceof AdvancedClimberPathNavigator)) return normal;
         ForgeDirection side = ((AdvancedClimberPathNavigator) entity.getNavigator()).getClimbEntrySide();
         if (side == ForgeDirection.UNKNOWN) return normal;
