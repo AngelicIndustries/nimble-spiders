@@ -12,6 +12,7 @@ import net.minecraft.init.Blocks;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
 
 import industries.angelic.nimblespiders.common.Config;
 
@@ -70,12 +71,59 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
         long key = CustomPathFinder.key(x, y, z);
         Integer cached = supported.get(key);
         if (cached != null) return Math.max(0, cached);
-        AxisAlignedBB body = box(x, y, z);
-        int result = !clear(body) ? -1
-            : world.getBlock(x, y, z)
-                .getMaterial() == Material.water ? 63 : supportFaces(body, x, y, z);
+        int result = cubeFaces(x, y, z);
+        if (result == UNKNOWN) {
+            AxisAlignedBB body = box(x, y, z);
+            result = !clear(body) ? -1
+                : world.getBlock(x, y, z)
+                    .getMaterial() == Material.water ? 63 : supportFaces(body, x, y, z);
+        }
         supported.put(key, result);
         return Math.max(0, result);
+    }
+
+    private static final int UNKNOWN = -2;
+
+    private static boolean cube(Block b) {
+        return b == Blocks.grass || b == Blocks.dirt
+            || b == Blocks.stone
+            || b == Blocks.cobblestone
+            || b == Blocks.planks
+            || b == Blocks.glass;
+    }
+
+    // A body and its six probes touch the same columns. With only air and plain cubes, scan them
+    // once. A cube touching just an edge or a corner does not support either face.
+    private int cubeFaces(int x, int y, int z) {
+        int w = (int) Math.ceil(bodyWidth), h = (int) Math.ceil(bodyHeight);
+        if (bodyWidth == w || y < 2
+            || y + h >= world.getActualHeight()
+            || !world.checkChunksExist(x - 1, y, z - 1, x + w, y + h, z + w)) return UNKNOWN;
+        int mask = 0;
+        Chunk chunk = null;
+        for (int i = x - 1; i <= x + w; i++) for (int j = z - 1; j <= z + w; j++) {
+            int side = i < x ? 16 : i == x + w ? 32 : 0;
+            if (j < z || j == z + w) {
+                if (side != 0) continue;
+                side = j < z ? 4 : 8;
+            }
+            if (chunk == null || chunk.xPosition != i >> 4 || chunk.zPosition != j >> 4)
+                chunk = world.getChunkFromChunkCoords(i >> 4, j >> 4);
+            // Vanilla collision queries include the row below the lowest probe for tall blocks.
+            int low = side == 0 ? y - 2 : y - 1;
+            int high = side == 0 ? y + h : y + (int) bodyHeight;
+            for (int k = low; k <= high; k++) {
+                Block block = chunk.getBlock(i & 15, k, j & 15);
+                if (block == Blocks.air) continue;
+                if (!cube(block)) return UNKNOWN;
+                if (side != 0) {
+                    if (k >= y && k < y + h) mask |= side;
+                } else if (k == y - 1) mask |= 1;
+                else if (k == y + h) mask |= 2;
+                else if (k >= y) return -1;
+            }
+        }
+        return mask;
     }
 
     public boolean isSupportedCell(int x, int y, int z) {
@@ -209,6 +257,9 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
 
     @Override
     public boolean canMove(int x, int y, int z, int face, int nx, int ny, int nz, int nextFace) {
+        // A continuous floor and empty space over the entire swept rectangle prove both checks.
+        // A miss only means that the individual collision shapes must be tested.
+        if (face == 0 && nextFace == 0 && ny == y && flat(x, y, z, nx, nz)) return true;
         if (nextFace == (face ^ 1) || !canMove(x, y, z, nx, ny, nz)) return false;
         if (support(x, y, z) == 0 || world.getBlock(x, y, z)
             .getMaterial() == Material.water
@@ -216,6 +267,26 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
                 .getMaterial() == Material.water)
             return true;
         return continuousSupport(x, y, z, nx, ny, nz, face, nextFace);
+    }
+
+    private boolean flat(int x, int y, int z, int nx, int nz) {
+        int width = (int) Math.ceil(bodyWidth);
+        // Exact block-width bodies also scan the cell touching their positive edge for hazards.
+        if (bodyWidth == width || Math.abs(x - nx) > 1 || Math.abs(z - nz) > 1) return false;
+        int x1 = Math.min(x, nx), z1 = Math.min(z, nz);
+        int x2 = Math.max(x, nx) + width - 1, z2 = Math.max(z, nz) + width - 1;
+        int top = y + (int) bodyHeight;
+        if (y < 1 || top >= world.getActualHeight() || !world.checkChunksExist(x1 - 1, y, z1 - 1, x2 + 1, top, z2 + 1))
+            return false;
+        // Keep references local. Searches may resume after a chunk unload or a change to the floor.
+        Chunk chunk = null;
+        for (int i = x1; i <= x2; i++) for (int j = z1; j <= z2; j++) {
+            if (chunk == null || chunk.xPosition != i >> 4 || chunk.zPosition != j >> 4)
+                chunk = world.getChunkFromChunkCoords(i >> 4, j >> 4);
+            if (!cube(chunk.getBlock(i & 15, y - 1, j & 15))) return false;
+            for (int k = y; k <= top; k++) if (chunk.getBlock(i & 15, k, j & 15) != Blocks.air) return false;
+        }
+        return true;
     }
 
     private boolean cornerClear(int x, int y, int z, int mx, int my, int mz, int nx, int ny, int nz) {

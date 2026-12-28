@@ -12,6 +12,9 @@ import net.minecraft.entity.EntityCreature;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import industries.angelic.nimblespiders.common.Config;
+import industries.angelic.nimblespiders.common.Matrix4f;
+import industries.angelic.nimblespiders.common.SurfaceFrame;
+import industries.angelic.nimblespiders.common.entity.mob.SpiderClimber;
 
 /** Server-thread route work. Navigators own their route, never another mob's path cursor. */
 public final class SurfaceRoutes {
@@ -26,6 +29,13 @@ public final class SurfaceRoutes {
     private long tick, spent;
 
     public static final class Ticks {
+
+        public Ticks() {
+            // Resolve the nested graph and search classes while Forge registers the tick handler.
+            for (Class<?> type : new Class<?>[] { CustomPathFinder.class, AdvancedWalkNodeProcessor.class,
+                SurfaceRoutes.class, SurfaceCells.class, Matrix4f.class, SurfaceFrame.class, SpiderClimber.class })
+                type.getDeclaredClasses();
+        }
 
         @SubscribeEvent
         public void tick(TickEvent.ServerTickEvent event) {

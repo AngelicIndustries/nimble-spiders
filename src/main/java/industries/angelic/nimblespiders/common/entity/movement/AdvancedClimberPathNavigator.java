@@ -51,8 +51,7 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         int sz = cell(climber.posZ);
         int range = Math.min(64, (int) getPathSearchRange());
         int face = SpiderClimber.get(climber)
-            .getWalkingSide()
-            .getLeft()
+            .walkingFace()
             .ordinal();
         if (share && climber.ticksExisted < retryUntil) {
             // A personal detour must never poison a shared search or its terrain.
@@ -385,8 +384,7 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
     private ForgeDirection waypointSide(PathPoint point) {
         if (point instanceof SurfacePoint) return ForgeDirection.getOrientation(((SurfacePoint) point).face);
         ForgeDirection current = SpiderClimber.get(climber)
-            .getWalkingSide()
-            .getLeft();
+            .walkingFace();
         int faces = new AdvancedWalkNodeProcessor(climber).getSupportFaces(point.xCoord, point.yCoord, point.zCoord);
         if ((faces & 1 << current.ordinal()) != 0) return current;
         // Align with the destination surface before turning upward. Wide spiders otherwise stop

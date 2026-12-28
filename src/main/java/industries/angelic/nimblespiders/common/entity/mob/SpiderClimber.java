@@ -267,6 +267,64 @@ public final class SpiderClimber {
         }
     }
 
+    /**
+     * Search needs the attachment face alone. A flush contact wins all later ties, except
+     * for an explicit route preference. Travel still weighs all nearby surfaces.
+     */
+    public ForgeDirection walkingFace() {
+        ForgeDirection preferred = routeSide();
+        float reach = entity.moveForward != 0 ? 1.5f : 0.1f;
+        ForgeDirection best = ForgeDirection.DOWN;
+        double distance = Double.MAX_VALUE;
+        for (ForgeDirection face : ForgeDirection.VALID_DIRECTIONS) {
+            double gap = distanceTo(entity.boundingBox, face, reach);
+            if (face == preferred && gap < Math.max(.1, Math.ceil(entity.height) - entity.height + .01)) return face;
+            if (gap < distance) {
+                best = face;
+                distance = gap;
+            }
+            if (distance == 0 && (preferred == ForgeDirection.UNKNOWN || preferred.ordinal() <= face.ordinal())) break;
+        }
+        return best;
+    }
+
+    private double distanceTo(AxisAlignedBB entityBox, ForgeDirection facing, float stickingDistance) {
+        List<AxisAlignedBB> collisionBoxes = entity.worldObj.getCollidingBoundingBoxes(
+            entity,
+            entityBox.expand(0.2, 0.2, 0.2)
+                .addCoord(
+                    facing.offsetX * stickingDistance,
+                    facing.offsetY * stickingDistance,
+                    facing.offsetZ * stickingDistance));
+
+        double closestDst = Double.MAX_VALUE;
+
+        for (AxisAlignedBB collisionBox : collisionBoxes) {
+            switch (facing) {
+                case EAST:
+                case WEST:
+                    closestDst = Math.min(
+                        closestDst,
+                        Math.abs(calculateXOffset(entityBox, collisionBox, -facing.offsetX * stickingDistance)));
+                    break;
+                case UP:
+                case DOWN:
+                    closestDst = Math.min(
+                        closestDst,
+                        Math.abs(calculateYOffset(entityBox, collisionBox, -facing.offsetY * stickingDistance)));
+                    break;
+                case NORTH:
+                case SOUTH:
+                    closestDst = Math.min(
+                        closestDst,
+                        Math.abs(calculateZOffset(entityBox, collisionBox, -facing.offsetZ * stickingDistance)));
+                    break;
+            }
+        }
+
+        return closestDst;
+    }
+
     public Pair<ForgeDirection, Vec3d> getWalkingSide() {
         ForgeDirection preferred = routeSide();
 
@@ -281,38 +339,7 @@ public final class SpiderClimber {
 
         for (ForgeDirection facing : ForgeDirection.VALID_DIRECTIONS) {
 
-            List<AxisAlignedBB> collisionBoxes = entity.worldObj.getCollidingBoundingBoxes(
-                entity,
-                entityBox.expand(0.2, 0.2, 0.2)
-                    .addCoord(
-                        facing.offsetX * stickingDistance,
-                        facing.offsetY * stickingDistance,
-                        facing.offsetZ * stickingDistance));
-
-            double closestDst = Double.MAX_VALUE;
-
-            for (AxisAlignedBB collisionBox : collisionBoxes) {
-                switch (facing) {
-                    case EAST:
-                    case WEST:
-                        closestDst = Math.min(
-                            closestDst,
-                            Math.abs(calculateXOffset(entityBox, collisionBox, -facing.offsetX * stickingDistance)));
-                        break;
-                    case UP:
-                    case DOWN:
-                        closestDst = Math.min(
-                            closestDst,
-                            Math.abs(calculateYOffset(entityBox, collisionBox, -facing.offsetY * stickingDistance)));
-                        break;
-                    case NORTH:
-                    case SOUTH:
-                        closestDst = Math.min(
-                            closestDst,
-                            Math.abs(calculateZOffset(entityBox, collisionBox, -facing.offsetZ * stickingDistance)));
-                        break;
-                }
-            }
+            double closestDst = distanceTo(entityBox, facing, stickingDistance);
 
             if (facing == preferred && closestDst < Math.max(.1, Math.ceil(entity.height) - entity.height + .01))
                 return Pair.of(facing, new Vec3d(facing.offsetX, facing.offsetY, facing.offsetZ));
