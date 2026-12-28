@@ -36,7 +36,12 @@ public final class CustomPathFinder {
         private int searches;
     }
 
+    // Index the 3x3x3 neighborhood in x,y,z order, skipping the center.
+    private static final int DIRECTIONS = ((1 << 27) - 1) & ~(1 << 13);
+
     private static final class Exits {
+
+        int possible = DIRECTIONS;
 
         final int dropY;
         // For each neighboring cell, a bit per reachable attachment face. -1 means untested.
@@ -190,6 +195,7 @@ public final class CustomPathFinder {
             if (!surface.canMove(node.x, node.y, node.z, node.face, x, y, z, face)) faces &= ~(1 << face);
         }
         exits.faces[offset] = (byte) faces;
+        if (faces == 0) exits.possible &= ~(1 << offset);
         return faces;
     }
 
@@ -223,19 +229,20 @@ public final class CustomPathFinder {
                     open.add(next);
                 }
             }
-            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
-                if (dx == 0 && dy == 0 && dz == 0) continue;
+            for (int mask = exits == null ? DIRECTIONS : exits.possible; mask != 0; mask &= mask - 1) {
+                int offset = Integer.numberOfTrailingZeros(mask);
+                int dx = offset / 9 - 1, dy = offset / 3 % 3 - 1, dz = offset % 3 - 1;
                 int x = node.x + dx, y = node.y + dy, z = node.z + dz;
                 if (Math.abs(x - sx) > range || Math.abs(y - sy) > range || Math.abs(z - sz) > range) continue;
+                int nextFaces = exits == null ? surface.getSupportFaces(x, y, z)
+                    : reachableFaces(node, exits, offset, x, y, z);
+                if (nextFaces == 0) continue;
                 double cost = node.cost + Math.sqrt(dx * dx + dy * dy + dz * dz);
                 long key = key(x, y, z);
                 if (detour && key == difficult) cost += 12;
-                int nextFaces = exits == null ? surface.getSupportFaces(x, y, z)
-                    : reachableFaces(node, exits, 13 + 9 * dx + 3 * dy + dz, x, y, z);
-                if (nextFaces == 0) continue;
                 Node[] arrivals = arrivals(key);
-                for (int face = 0; face < 6; face++) {
-                    if ((nextFaces & 1 << face) == 0) continue;
+                for (; nextFaces != 0; nextFaces &= nextFaces - 1) {
+                    int face = Integer.numberOfTrailingZeros(nextFaces);
                     Node old = arrivals[face];
                     if (old != null && old.cost <= cost) continue;
                     if (exits == null && !surface.canMove(node.x, node.y, node.z, node.face, x, y, z, face)) continue;

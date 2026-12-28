@@ -134,7 +134,11 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
     private boolean continuousSupport(int x, int y, int z, int nx, int ny, int nz, int fromFace, int toFace) {
         // Supported endpoints alone do not connect a wall to a nearby floating floor. Find
         // the exact intervals of the sweep with face contact, so even a sub-block gap is rejected.
-        List<double[]> intervals = new ArrayList<>();
+        // Most sweeps see the floor in order. Grow the connected interval immediately and only keep
+        // out-of-order contacts that might bridge a gap at the end.
+        List<double[]> intervals = null;
+        double end = 0;
+        double[] interval = new double[2];
         AxisAlignedBB body = box(x, y, z);
         double dx = nx - x, dy = ny - y, dz = nz - z;
         for (int face = 0; face < 6; face++) {
@@ -143,18 +147,26 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
             for (Object value : world.func_147461_a(probe.addCoord(dx, dy, dz))) {
                 AxisAlignedBB block = (AxisAlignedBB) value;
                 if (block.maxX <= block.minX || block.maxY <= block.minY || block.maxZ <= block.minZ) continue;
-                double[] interval = { 0, 1 };
+                interval[0] = 0;
+                interval[1] = 1;
                 if (overlapInterval(probe.minX, probe.maxX, block.minX, block.maxX, dx, interval)
                     && overlapInterval(probe.minY, probe.maxY, block.minY, block.maxY, dy, interval)
-                    && overlapInterval(probe.minZ, probe.maxZ, block.minZ, block.maxZ, dz, interval))
-                    intervals.add(interval);
+                    && overlapInterval(probe.minZ, probe.maxZ, block.minZ, block.maxZ, dz, interval)) {
+                    if (interval[0] <= end + 1.0E-7) {
+                        end = Math.max(end, interval[1]);
+                        if (end >= 1) return true;
+                    } else {
+                        if (intervals == null) intervals = new ArrayList<>();
+                        intervals.add(interval.clone());
+                    }
+                }
             }
         }
-        intervals.sort(Comparator.comparingDouble(interval -> interval[0]));
-        double end = 0;
-        for (double[] interval : intervals) {
-            if (interval[0] > end + 1.0E-7) return false;
-            end = Math.max(end, interval[1]);
+        if (intervals == null) return false;
+        intervals.sort(Comparator.comparingDouble(contact -> contact[0]));
+        for (double[] contact : intervals) {
+            if (contact[0] > end + 1.0E-7) return false;
+            end = Math.max(end, contact[1]);
             if (end >= 1) return true;
         }
         return false;
@@ -212,6 +224,13 @@ public final class AdvancedWalkNodeProcessor implements CustomPathFinder.Surface
 
     private boolean sweepClear(int x, int y, int z, int nx, int ny, int nz) {
         if (!isClearCell(nx, ny, nz)) return false;
+        // On level terrain one clear box covering all three samples proves the sweep clear. An obstacle
+        // in an unused corner says nothing about a diagonal, so keep the individual checks on a miss.
+        if (ny == y) {
+            double dx = nx - x, dz = nz - z;
+            AxisAlignedBB sweep = box(x + dx * .25, y, z + dz * .25);
+            if (clear(sweep.addCoord(dx * .5, 0, dz * .5))) return true;
+        }
         for (int i = 1; i < 4; i++) {
             double t = i / 4.0;
             if (!clear(box(x + (nx - x) * t, y + (ny - y) * t, z + (nz - z) * t))) return false;

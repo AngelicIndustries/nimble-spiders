@@ -655,9 +655,14 @@ public final class SpiderClimber {
     }
 
     public void dropFromSurface() {
-        droppingTicks = 40;
         entity.getNavigator()
             .clearPathEntity();
+        beginPlannedDrop();
+    }
+
+    /** A drop along an existing route must keep the waypoints beyond the landing. */
+    public void beginPlannedDrop() {
+        droppingTicks = 40;
         entity.setMoveForward(0);
         entity.onGround = false;
         entity.motionX = entity.motionZ = 0;
@@ -694,6 +699,11 @@ public final class SpiderClimber {
             return false;
         }
         if (isTravelingInFluid || entity.ridingEntity != null) return false;
+        if (!isPlayerControlled() && entity.getNavigator() instanceof AdvancedClimberPathNavigator nav
+            && nav.isCrossingWater()) {
+            isTravelingInFluid = true;
+            return false;
+        }
         travelOnGround(strafe, 0, forward);
         updateOffsetsAndOrientation();
         return true;

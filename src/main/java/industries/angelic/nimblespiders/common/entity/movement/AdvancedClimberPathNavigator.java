@@ -2,9 +2,11 @@ package industries.angelic.nimblespiders.common.entity.movement;
 
 import java.util.List;
 
+import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityCreature;
+import net.minecraft.init.Blocks;
 import net.minecraft.pathfinding.PathEntity;
 import net.minecraft.pathfinding.PathNavigate;
 import net.minecraft.pathfinding.PathPoint;
@@ -30,6 +32,7 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
     private SurfaceRoutes.Search pending;
     private boolean traceSearch;
     private boolean failed;
+    private boolean crossingWater;
     private double requestedSpeed;
     private int pendingX, pendingY, pendingZ;
 
@@ -219,6 +222,35 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         return pending == null && !following();
     }
 
+    public boolean isCrossingWater() {
+        return crossingWater && following();
+    }
+
+    // Water cells allow all six faces for routing. At the surface, steer through the
+    // middle of the cell instead of clinging to a lily pad or a nearby wall.
+    private boolean updateWaterState(PathPoint point, ForgeDirection side) {
+        Block current = blockAt(point);
+        crossingWater = atSurface(current, point);
+        int index = path.getCurrentPathIndex();
+        // A route directly up the bank needs wall attachment as soon as it leaves the water.
+        boolean climbing = side.offsetY == 0 && point.yCoord > climber.posY + .25;
+        if (!crossingWater && !climbing && index > 0) {
+            PathPoint previous = path.getPathPointFromIndex(index - 1);
+            crossingWater = atSurface(blockAt(previous), previous);
+        }
+        return current.getMaterial() == Material.water;
+    }
+
+    private Block blockAt(PathPoint point) {
+        return climber.worldObj.getBlock(point.xCoord, point.yCoord, point.zCoord);
+    }
+
+    private boolean atSurface(Block block, PathPoint point) {
+        return block.getMaterial() == Material.water || block == Blocks.waterlily
+            || climber.worldObj.getBlock(point.xCoord, point.yCoord - 1, point.zCoord)
+                .getMaterial() == Material.water;
+    }
+
     private boolean following() {
         return path != null && !path.isFinished();
     }
@@ -233,6 +265,7 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
 
     @Override
     public void onUpdateNavigation() {
+        crossingWater = false;
         if (climber.ridingEntity != null || !SpiderClimber.get(climber)
             .isActive()
             || SpiderClimber.get(climber)
@@ -240,6 +273,8 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
             clearPathEntity();
             return;
         }
+        if (SpiderClimber.get(climber)
+            .isDropping()) return;
         plan();
         if (!following()) return;
         PathPoint point = path.getPathPointFromIndex(path.getCurrentPathIndex());
@@ -267,8 +302,10 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
             if (processor.canDropTo(climber.posX, climber.posY, climber.posZ, point.yCoord)
                 && processor.canLandAt(climber.posX, point.yCoord, climber.posZ)) {
                 SpiderClimber.get(climber).debug.event("PLANNED_DROP landing=" + point);
+                path.incrementPathIndex();
+                stuckTicks = 0;
                 SpiderClimber.get(climber)
-                    .dropFromSurface();
+                    .beginPlannedDrop();
                 return;
             }
             // Align with the planned departure column before letting go.
@@ -282,16 +319,16 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
             return;
         }
         ForgeDirection side = waypointSide(point);
-        double x = point.xCoord + Math.ceil(climber.width) / 2
-            + side.offsetX * (Math.ceil(climber.width) - climber.width) / 2;
-        double z = point.zCoord + Math.ceil(climber.width) / 2
-            + side.offsetZ * (Math.ceil(climber.width) - climber.width) / 2;
+        boolean inWater = updateWaterState(point, side);
+        double padding = crossingWater ? 0 : half - climber.width / 2;
+        double x = point.xCoord + half + side.offsetX * padding;
+        double z = point.zCoord + half + side.offsetZ * padding;
         double dx = Math.abs(x - climber.posX), dy = Math.abs(y - climber.posY), dz = Math.abs(z - climber.posZ);
         // Water cells are walkable at any depth, but a spider floats: a waypoint below it would keep it turning in
         // place over the spot. For a waypoint in water, being above or below it is enough.
-        boolean inWater = climber.worldObj.getBlock(point.xCoord, point.yCoord, point.zCoord)
-            .getMaterial() == Material.water;
         if (inWater && y < climber.posY) y = climber.posY;
+        // Keep swimming at the surface. Falling under a lily pad blocks the way back up.
+        if (climber.isInWater() && crossingWater) climber.motionY = Math.max(.04, climber.motionY);
         // At a bank or the lip of an overhang, a vertical target cannot
         // be reached by turning on the horizontal plane.
         if (y > climber.posY + .25 && dx < 1 && dz < 1) {
@@ -316,7 +353,8 @@ public class AdvancedClimberPathNavigator extends PathNavigate {
         PathPoint point = path.getPathPointFromIndex(path.getCurrentPathIndex());
         if (point instanceof DropPoint) return;
         ForgeDirection side = waypointSide(point);
-        double padding = (Math.ceil(climber.width) - climber.width) / 2;
+        updateWaterState(point, side);
+        double padding = crossingWater ? 0 : (Math.ceil(climber.width) - climber.width) / 2;
         climber.getMoveHelper()
             .setMoveTo(
                 point.xCoord + Math.ceil(climber.width) / 2 + side.offsetX * padding,
